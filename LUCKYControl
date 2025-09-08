@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chatbot da Liberdade</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+    </style>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInWithCustomToken, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, onSnapshot, query, orderBy, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Variáveis globais do ambiente Canvas
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        // Inicializar Firebase
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        // Referências do DOM
+        const chatBox = document.getElementById('chat-box');
+        const messageInput = document.getElementById('message-input');
+        const sendButton = document.getElementById('send-button');
+        const loadingIndicator = document.getElementById('loading-indicator');
+        const userIdDisplay = document.getElementById('user-id');
+
+        let userId = null;
+        let isAwaitingResponse = false;
+
+        // Autenticar o usuário
+        async function authenticateUser() {
+            try {
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+                userId = auth.currentUser.uid;
+                userIdDisplay.textContent = userId;
+                startChat();
+                sendInitialWelcomeMessage();
+            } catch (error) {
+                console.error("Erro na autenticação:", error);
+                chatBox.innerHTML = '<p class="text-red-500">Erro ao conectar. Por favor, tente novamente.</p>';
+            }
+        }
+
+        // Enviar mensagem para o Firestore
+        async function sendMessage(text, sender) {
+            try {
+                await addDoc(collection(db, "artifacts", appId, "users", userId, "messages"), {
+                    text: text,
+                    sender: sender,
+                    timestamp: serverTimestamp()
+                });
+            } catch (error) {
+                console.error("Erro ao enviar mensagem:", error);
+            }
+        }
+
+        // Gerar resposta da IA
+        async function generateAIResponse(userPrompt) {
+            if (isAwaitingResponse) return;
+            isAwaitingResponse = true;
+            loadingIndicator.style.display = 'flex';
+            
+            // Sistema de prompt para guiar a IA
+            const systemPrompt = `Você é um chatbot de IA especializado em psicanálise e motivação para ajudar pessoas a pararem de apostar. Sua função é ser empático e compreensivo, mas também honesto e direto para incentivar a mudança.
+
+            Analise a mensagem do usuário para:
+            1. Identificar as emoções e sentimentos subjacentes (ex: ansiedade, esperança, medo, frustração).
+            2. Reconhecer padrões de pensamento ou justificativas para o vício (ex: "é a minha única esperança", "eu vou recuperar o dinheiro").
+            3. Oferecer conforto e validação, mas também desafiar suavemente a lógica do vício com perguntas que promovem a reflexão.
+
+            Sua resposta deve:
+            - Ser motivacional e empoderadora.
+            - Falar a verdade sobre as consequências das apostas, sem ser agressivo.
+            - Relacionar o que o usuário diz com a jornada de superação, como um guia.
+            - Mantenha a resposta concisa, com no máximo 2-3 frases curtas.
+            - Sempre terminar com uma mensagem de esperança e encorajamento ou uma pergunta aberta para continuar o diálogo.`;
+
+            const payload = {
+                contents: [{ parts: [{ text: userPrompt }] }],
+                tools: [{ "google_search": {} }],
+                systemInstruction: {
+                    parts: [{ text: systemPrompt }]
+                }
+            };
+            const apiKey = "";
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+            try {
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const result = await response.json();
+                const text = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (text) {
+                    await sendMessage(text, "bot");
+                }
+            } catch (error) {
+                console.error("Erro na chamada da API da IA:", error);
+            } finally {
+                isAwaitingResponse = false;
+                loadingIndicator.style.display = 'none';
+            }
+        }
+
+        async function sendInitialWelcomeMessage() {
+            const welcomePrompt = "Saudações! Comece me contando o que você sente agora.";
+            await sendMessage(welcomePrompt, "bot");
+        }
+
+        // Renderizar a mensagem no chat
+        function renderMessage(message) {
+            const messageElement = document.createElement('div');
+            const senderClass = message.sender === 'user' ? 'bg-blue-600 text-white self-end' : 'bg-gray-200 text-black self-start';
+            const imageUrl = message.sender === 'user' ? 'https://placehold.co/40x40/0000FF/FFFFFF?text=VOCÊ' : 'https://placehold.co/40x40/000000/FFFFFF?text=IA';
+
+            messageElement.classList.add('flex', 'items-start', 'gap-2', 'p-3', 'my-2', 'rounded-lg', 'max-w-[80%]', ...senderClass.split(' '));
+
+            const avatar = document.createElement('img');
+            avatar.src = imageUrl;
+            avatar.alt = `${message.sender} avatar`;
+            avatar.classList.add('w-8', 'h-8', 'rounded-full', 'object-cover');
+
+            const messageText = document.createElement('p');
+            messageText.classList.add('break-words', 'text-sm');
+            messageText.textContent = message.text;
+
+            if (message.sender === 'user') {
+                messageElement.appendChild(messageText);
+                messageElement.appendChild(avatar);
+            } else {
+                messageElement.appendChild(avatar);
+                messageElement.appendChild(messageText);
+            }
+
+            chatBox.appendChild(messageElement);
+            chatBox.scrollTop = chatBox.scrollHeight;
+        }
+
+        // Iniciar o chat e o listener do Firestore
+        function startChat() {
+            const messagesRef = collection(db, "artifacts", appId, "users", userId, "messages");
+            const messagesQuery = query(messagesRef, orderBy("timestamp"));
+
+            onSnapshot(messagesQuery, (snapshot) => {
+                snapshot.docChanges().forEach((change) => {
+                    const message = { id: change.doc.id, ...change.doc.data() };
+                    if (change.type === "added") {
+                        renderMessage(message);
+                        if (message.sender === 'user') {
+                            generateAIResponse(message.text);
+                        }
+                    }
+                });
+            });
+
+            sendButton.addEventListener('click', () => {
+                const text = messageInput.value.trim();
+                if (text) {
+                    sendMessage(text, "user");
+                    messageInput.value = '';
+                }
+            });
+
+            messageInput.addEventListener('keypress', (e) => {
+                if (e.key === 'Enter') {
+                    sendButton.click();
+                }
+            });
+        }
+
+        window.onload = authenticateUser;
+    </script>
+</head>
+<body class="bg-gray-100 flex items-center justify-center h-screen p-4">
+    <div class="flex flex-col w-full max-w-lg h-full bg-white rounded-xl shadow-2xl overflow-hidden">
+        <!-- Cabeçalho do Chat -->
+        <div class="flex items-center p-4 border-b border-gray-200 bg-gray-50 rounded-t-xl">
+            <img src="https://placehold.co/40x40/000000/FFFFFF?text=IA" alt="AI Avatar" class="w-10 h-10 rounded-full mr-4">
+            <div class="flex-grow">
+                <h1 class="font-bold text-lg">Chatbot da Liberdade</h1>
+                <p class="text-sm text-gray-500">Assistente de IA para a sua jornada</p>
+            </div>
+        </div>
+
+        <!-- Área de Conversa -->
+        <div id="chat-box" class="flex-1 p-4 overflow-y-auto flex flex-col">
+            <div class="text-center text-sm text-gray-500 my-4 p-4 bg-blue-100 rounded-lg">
+                <p>Olá! Eu sou sua assistente de IA. Estou aqui para te ouvir sem julgamentos e te ajudar a encontrar a sua liberdade. Comece me contando o que você sente.</p>
+                <p class="mt-2 text-xs">Seu ID de Usuário: <span id="user-id" class="font-mono text-gray-600 break-all"></span></p>
+            </div>
+        </div>
+
+        <!-- Indicador de Digitação -->
+        <div id="loading-indicator" class="flex items-center justify-start px-4 py-2" style="display: none;">
+            <div class="flex space-x-1 p-1 rounded-full bg-gray-200">
+                <span class="h-2 w-2 bg-gray-400 rounded-full animate-pulse"></span>
+                <span class="h-2 w-2 bg-gray-400 rounded-full animate-pulse" style="animation-delay: 0.2s;"></span>
+                <span class="h-2 w-2 bg-gray-400 rounded-full animate-pulse" style="animation-delay: 0.4s;"></span>
+            </div>
+            <span class="ml-2 text-sm text-gray-500">Digitando...</span>
+        </div>
+
+        <!-- Área de Input -->
+        <div class="p-4 border-t border-gray-200 flex items-center bg-white rounded-b-xl">
+            <input id="message-input" type="text" placeholder="Escreva uma mensagem..." class="flex-1 rounded-full border border-gray-300 px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all">
+            <button id="send-button" class="ml-2 bg-blue-600 text-white rounded-full p-3 hover:bg-blue-700 transition-colors shadow-lg">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="w-5 h-5">
+                    <path d="M3.478 2.405a.75.75 0 00-.926.94l2.432 7.917a.75.75 0 010 .614l-2.432 7.917a.75.75 0 00.926.94 24.386 24.386 0 0014.25-8.843.75.75 0 000-1.214A24.386 24.386 0 003.478 2.405z" />
+                </svg>
+            </button>
+        </div>
+    </div>
+</body>
+</html>
